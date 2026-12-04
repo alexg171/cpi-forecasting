@@ -1,0 +1,4 @@
+,Start,Months,Converged,Log-lik,const,ar.L1,ma.L1,sigma2
+Full sample,1985-01,500,True,-1221.4,2.767,0.204,0.344,7.745
+Pre-COVID,1985-01,422,True,-1014.3,2.552,0.179,0.332,7.161
+Post-COVID,2020-03,78,True,-201.4,3.867,-0.009,0.656,10.167

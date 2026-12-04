@@ -1,0 +1,16 @@
+Block,Statistic,MA(1),AR(2),"ARMA(1,1)",MA(1)xSMA(1),MA(1)xSAR(1)
+Coefficients,const,2.953 (0.456),2.963 (0.366),2.954 (0.438),2.961 (0.396),2.954 (0.415)
+Coefficients,sigma2,3006.006 (0.000),3001.351 (0.000),2998.478 (0.000),2969.797 (0.000),2974.824 (0.000)
+Coefficients,ma.L1,0.481 (0.000),,0.550 (0.000),0.477 (0.000),0.479 (0.000)
+Coefficients,ar.L1,,0.427 (0.000),-0.095 (0.220),,
+Coefficients,ar.L2,,-0.250 (0.000),,,
+Coefficients,ma.S.L12,,,,-0.116 (0.007),
+Coefficients,ar.S.L12,,,,,-0.100 (0.021)
+Fit,Log-lik,-2538.2,-2537.8,-2537.6,-2535.4,-2535.8
+Fit,AIC,5082.3,5083.6,5083.2,5078.8,5079.6
+Fit,BIC,5094.8,5100.2,5099.7,5095.4,5096.2
+Fit,HQIC,5087.2,5090.1,5089.7,5085.3,5086.1
+Residual diagnostics (p),Ljung-Box(6) p,0.270,0.136,0.243,0.171,0.169
+Residual diagnostics (p),Ljung-Box(12) p,0.094,0.070,0.100,0.261,0.247
+Residual diagnostics (p),Ljung-Box(24) p,0.004,0.004,0.005,0.019,0.013
+Residual diagnostics (p),Jarque-Bera p,0.000,0.000,0.000,0.000,0.000

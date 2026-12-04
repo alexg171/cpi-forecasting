@@ -1,0 +1,5 @@
+Test,Checks,Statistic,p-value
+Ljung-Box(6),Serial correlation,3.960717129444975,0.2657373330249003
+Ljung-Box(12),Serial correlation,10.639040073258046,0.3012642820203055
+Ljung-Box(24),Serial correlation,35.681210213690825,0.023737283374518272
+Jarque-Bera,"Normality (skew -0.22, kurtosis 4.3)",36.66044454031095,1.0946760489578438e-08

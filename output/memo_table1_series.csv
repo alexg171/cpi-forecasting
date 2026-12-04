@@ -1,0 +1,8 @@
+Category,Series,FRED ID,Source,Index base
+Headline,CPI-U: All Items,CPIAUCSL,BLS,1982–84=100
+Headline,PCE: Chain-type Price Index,PCEPI,BEA,2017=100
+Core,CPI-U: All Items Less Food and Energy,CPILFESL,BLS,1982–84=100
+Food,CPI-U: Food,CPIUFDSL,BLS,1982–84=100
+Energy,CPI-U: Energy,CPIENGSL,BLS,1982–84=100
+Gasoline,CPI-U: Gasoline (All Types),CUSR0000SETB01,BLS,1982–84=100
+Electricity,CPI-U: Electricity,CUSR0000SEHF01,BLS,1982–84=100
