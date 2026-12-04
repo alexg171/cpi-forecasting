@@ -1,0 +1,4 @@
+# Renders dashboard/index.qmd into ../docs, which GitHub Pages serves (main branch, /docs folder).
+project:
+  type: default
+  output-dir: ../docs

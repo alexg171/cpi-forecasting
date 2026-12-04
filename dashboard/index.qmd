@@ -1,0 +1,555 @@
+---
+title: "U.S. Inflation After the Shocks"
+author: "Alexandra Gamez"
+format:
+  dashboard:
+    theme: [cosmo, dashboard-theme.scss]
+    nav-buttons:
+      - icon: github
+        href: https://github.com/alexg171/cpi-forecasting
+      - icon: file-earmark-text
+        href: https://github.com/alexg171/cpi-forecasting/blob/main/paper/paper.pdf
+---
+
+```{python}
+#| include: false
+# Setup: load the data and the results the fit scripts wrote to output/<series>/.
+# Nothing is typed by hand: every number below is read or computed here.
+# Run the six code/fit_*.py scripts before rendering. Paths are relative to dashboard/.
+import pathlib
+import re
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
+from IPython.display import Image, Markdown
+
+RAW = "../data/raw/fred_prices_raw.csv"
+OUT = "../output"
+
+SERIES = {  # folder: (label, FRED id)
+    "cpi": ("CPI", "CPIAUCSL"),
+    "core_cpi": ("Core CPI", "CPILFESL"),
+    "pce": ("PCE", "PCEPI"),
+    "food_at_home": ("Food at home", "CUSR0000SAF11"),
+    "gasoline": ("Gasoline", "CUSR0000SETB01"),
+    "electricity": ("Electricity", "CUSR0000SEHF01"),
+}
+SHOCKS = {"COVID-19": "2020-03", "2025 tariffs": "2025-04", "2026 Iran conflict": "2026-02"}
+TEST_START = "2024-01"
+ZOOM_START = "2019-01"   # charts start here, a year before the first shock
+
+SAMPLE_START, SAMPLE_END = "1985-01-01", "2026-08-01"
+raw = pd.read_csv(RAW, parse_dates=["date"]).set_index("date")
+# Same steps as code/helpers.py: sample window, fill the October 2025 gap log-linearly,
+# then annualized monthly inflation pi = 1200 * dln P.
+lv = raw[[fid for _, fid in SERIES.values()]].loc[pd.Timestamp(SAMPLE_START) - pd.DateOffset(months=1):SAMPLE_END]
+lv = np.exp(np.log(lv).interpolate(method="linear", limit_area="inside"))
+pi = (1200 * np.log(lv).diff()).loc[SAMPLE_START:]
+
+
+def res(folder, name, **kw):
+    """Read one results table that a fit script saved."""
+    return pd.read_csv(f"{OUT}/{folder}/{name}.csv", **kw)
+
+
+def fmt_p(x):
+    """Format a p-value the way the paper does."""
+    return "<0.001" if round(x, 3) == 0 else f"{x:.3f}"
+
+
+# Selected model and pulse dummies per series: read from the constants at the top of each fit script
+selected, pulses = {}, {}
+for s in SERIES:
+    code = pathlib.Path(f"../code/fit_{s}.py").read_text(encoding="utf-8")
+    selected[s] = re.search(r'^SELECTED = "(.+)"', code, re.M).group(1)
+    pulses[s] = re.findall(r'"(\d{4}-\d{2})"', re.search(r"^PULSES = (\[.*\])", code, re.M).group(1))
+
+# Model table (step 5 diagnostics)
+rows = []
+for s, (label, _) in SERIES.items():
+    dg = res(s, "step5_diagnostics", index_col=0)
+    rt = res(s, "step5_roots", index_col=0)
+    rows.append({
+        "Series": label,
+        "Model": selected[s].replace("x", "×"),
+        "Pulse dummies": ", ".join(pulses[s]) or "none",
+        "Ljung-Box(6) p": fmt_p(dg.loc["Ljung-Box(6)", "p-value"]),
+        "Ljung-Box(12) p": fmt_p(dg.loc["Ljung-Box(12)", "p-value"]),
+        "Ljung-Box(24) p": fmt_p(dg.loc["Ljung-Box(24)", "p-value"]),
+        "Jarque-Bera p": fmt_p(dg.loc["Jarque-Bera", "p-value"]),
+        "Smallest root": f"{rt['Modulus'].min():.2f}",
+    })
+models = pd.DataFrame(rows)
+
+# Known-date break table (step 6)
+rows = []
+for s, (label, _) in SERIES.items():
+    kb = res(s, "step6_breaks_known", index_col=0)
+    lr = res(s, "step6_lr_test").iloc[0]
+    c, t, i = kb.loc["COVID-19"], kb.loc["2025 tariffs"], kb.loc["2026 Iran conflict"]
+    star = lambda p: "*" if p < 0.05 else ""
+    rows.append({
+        "Series": label,
+        "COVID variance ratio": f"{c['Variance ratio']:.2f}{star(c['Brown-Forsythe p'])}",
+        "Tariff AR(1) before → after": f"{t['AR(1) before']:.2f} → {t['AR(1) after']:.2f}{star(t['Persistence change p'])}",
+        "Iran variance ratio": f"{i['Variance ratio']:.2f}{star(i['Brown-Forsythe p'])}",
+        "LR p (pre vs. post COVID)": fmt_p(lr["p"]),
+    })
+breaks = pd.DataFrame(rows)
+n_covid_lr = n_tariff_ar = n_iran_vol = 0
+for s in SERIES:
+    kb = res(s, "step6_breaks_known", index_col=0)
+    n_covid_lr += res(s, "step6_lr_test").iloc[0]["p"] < 0.05
+    n_tariff_ar += kb.loc["2025 tariffs", "Persistence change p"] < 0.05
+    n_iran_vol += kb.loc["2026 Iran conflict", "Brown-Forsythe p"] < 0.05
+
+# Forecast table (step 9)
+rows = []
+for s, (label, _) in SERIES.items():
+    ac = res(s, "step9_accuracy", index_col=0)
+    dm = res(s, "step9_diebold_mariano", index_col=0)
+    cv = res(s, "step9_interval_coverage", index_col=0)
+    one = "Selected, one-step"
+    rows.append({
+        "Series": label,
+        "RMSE": f'{ac.loc[one, "RMSE"]:.2f}',
+        "RMSE / random walk": f'{ac.loc[one, "RMSE / RW"]:.2f}',
+        "_ratio": ac.loc[one, "RMSE / RW"],
+        "DM p vs. random walk": fmt_p(dm.loc["Random walk", "p-value"]),
+        "RMSE / historical mean": f'{ac.loc[one, "RMSE"] / ac.loc["Historical mean", "RMSE"]:.2f}',
+        "DM p vs. historical mean": fmt_p(dm.loc["Historical mean", "p-value"]),
+        "95% coverage": f"{cv.loc[one, '95% coverage']:.0%}",
+        "_dm_rw": dm.loc["Random walk", "p-value"],
+    })
+fc = pd.DataFrame(rows)
+n_beat_rw = int((fc["_dm_rw"] < 0.05).sum())
+best_ratio = fc["_ratio"].min()
+fc = fc.drop(columns=["_dm_rw", "_ratio"])
+
+plt.rcParams.update({"figure.figsize": (11, 4), "axes.spines.top": False, "axes.spines.right": False})
+
+SHOCK_COLORS = {"COVID-19": "#C8102E", "2025 tariffs": "#6A3D9A", "2026 Iran conflict": "#2E8B57"}
+
+
+def mark_shocks(ax):
+    """Draw the three shock dates as dotted lines, labeled for the legend."""
+    for name, d in SHOCKS.items():
+        ax.axvline(pd.Timestamp(d), color=SHOCK_COLORS[name], ls=":", lw=1.4, label=name)
+
+
+def small_chart():
+    """One small figure sized for a third-width card."""
+    fig, ax = plt.subplots(figsize=(6.5, 2.2))
+    ax.tick_params(labelsize=8)
+    ax.xaxis.set_major_locator(mdates.YearLocator(10))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+    return fig, ax
+
+
+def inflation_chart(fid, legend=False):
+    """Annualized inflation for one series, with the shock dates."""
+    fig, ax = small_chart()
+    recent = pi.loc[ZOOM_START:, fid]   # start just before COVID-19
+    ax.plot(recent.index, recent, lw=1, color="#041E42")
+    mark_shocks(ax)
+    ax.xaxis.set_major_locator(mdates.YearLocator(1))
+    ax.set_xlim(recent.index.min(), recent.index.max())
+    ax.set_ylabel("% per year", fontsize=8)
+    if legend:
+        ax.legend(frameon=False, fontsize=7, loc="lower left", ncol=3)
+    fig.tight_layout()
+    plt.show()
+
+
+def bai_perron_chart(s, fid, legend=False):
+    """Inflation with Bai-Perron regime means and break dates, plus the shock dates."""
+    fig, ax = small_chart()
+    reg = res(s, "step7_bai_perron_regimes")
+    ax.plot(pi.index, pi[fid], lw=0.6, color="#B1B3B3")
+    for _, r in reg.iterrows():
+        a, b = [pd.Timestamp(x.strip()) for x in r["Regime"].split(" to ")]
+        ax.hlines(r["Mean"], a, b, color="#041E42", lw=2.5)
+        if a > pi.index.min() + pd.DateOffset(months=2):
+            ax.axvline(a, color="#FF8200", lw=1.4, ls="--", label="Bai-Perron break")
+    mark_shocks(ax)
+    sd = pi[fid].std()   # zoom on the regime means; the raw series is background only
+    ax.set_ylim(reg["Mean"].min() - 1.5 * sd, reg["Mean"].max() + 1.5 * sd)
+    ax.set_xlim(pi.index.min(), pi.index.max())
+    ax.set_ylabel("% per year", fontsize=8)
+    if legend:
+        h, l = ax.get_legend_handles_labels()
+        keep = dict(zip(l, h))
+        ax.legend(keep.values(), keep.keys(), frameon=False, fontsize=7, loc="lower left", ncol=2)
+    fig.tight_layout()
+    plt.show()
+```
+
+# Overview
+
+## Row {height=100%}
+
+### Column {width=37%}
+
+```{python}
+#| title: "CPI: annualized inflation (%), 2019–2026"
+inflation_chart("CPIAUCSL", legend=True)
+```
+
+```{python}
+#| title: "Core CPI: annualized inflation (%), 2019–2026"
+inflation_chart("CPILFESL")
+```
+
+```{python}
+#| title: "PCE: annualized inflation (%), 2019–2026"
+inflation_chart("PCEPI")
+```
+
+### Column {width=37%}
+
+```{python}
+#| title: "Food at home: annualized inflation (%), 2019–2026"
+inflation_chart("CUSR0000SAF11")
+```
+
+```{python}
+#| title: "Gasoline: annualized inflation (%), 2019–2026"
+inflation_chart("CUSR0000SETB01")
+```
+
+```{python}
+#| title: "Electricity: annualized inflation (%), 2019–2026"
+inflation_chart("CUSR0000SEHF01")
+```
+
+### Column {width=26%}
+
+```{python}
+#| title: "Key findings"
+Markdown("""
+- **COVID:** average inflation rose (core CPI, PCE, electricity); core CPI more volatile
+- **Tariffs and Iran:** prices stepped up once and stayed higher, but the jumps didn't keep building; gasoline far more volatile after Iran
+- **Everyday vs. headline:** gasoline and electricity reacted most; electricity shocks now last longer, while most series fade faster
+- **Forecasts:** beat a random walk (CPI, food at home); tie the historical mean
+""")
+```
+
+# Prices
+
+## Row {height=105px}
+
+```{python}
+#| content: valuebox
+#| title: "Monthly observations"
+dict(value=len(pi))
+```
+
+```{python}
+#| content: valuebox
+#| title: "Sample period"
+dict(value=f"'{pi.index.min():%y}–'{pi.index.max():%y}")
+```
+
+```{python}
+#| content: valuebox
+#| title: "Price series"
+dict(value=len(SERIES))
+```
+
+```{python}
+#| content: valuebox
+#| title: "Hold-out months"
+dict(value=int((pi.index >= TEST_START).sum()))
+```
+
+## Row {height=1fr}
+
+### Column {width=60%}
+
+```{python}
+#| title: "Price levels since 2019 (February 2020 = 100)"
+since = lv.loc[ZOOM_START:]
+base = since.loc["2020-02"].iloc[0]
+fig, ax = plt.subplots(figsize=(9, 5))
+for s, (label, fid) in SERIES.items():
+    ax.plot(since.index, 100 * since[fid] / base[fid], lw=1.4, label=label)
+mark_shocks(ax)
+ax.axhline(100, color="#999", lw=0.6)
+ax.set_ylabel("Index, Feb 2020 = 100")
+ax.set_xlim(since.index.min(), since.index.max())
+ax.legend(frameon=False, ncol=3, fontsize=9, loc="upper left")
+plt.show()
+```
+
+### Column {width=40%}
+
+```{python}
+#| title: "Cumulative price increase to August 2026 (%)"
+# Starting points: the month before each shock
+starts = {"Since COVID-19 (Feb 2020)": "2020-02", "Since tariffs (Mar 2025)": "2025-03", "Since Iran (Jan 2026)": "2026-01"}
+last = lv.iloc[-1]
+rise = pd.DataFrame({
+    "Series": [label for label, _ in SERIES.values()],
+    **{col: [f"{100 * (last[fid] / lv.loc[m].iloc[0][fid] - 1):.1f}" for _, fid in SERIES.values()]
+       for col, m in starts.items()},
+})
+rise.style.hide(axis="index")
+```
+
+# Models
+
+## Row {height=105px}
+
+```{python}
+#| content: valuebox
+#| title: "Pass Ljung-Box at all lags (5%)"
+ok = sum(all(float(models.loc[k, c].replace("<", "")) >= 0.05 for c in ["Ljung-Box(6) p", "Ljung-Box(12) p", "Ljung-Box(24) p"]) for k in models.index)
+dict(value=f"{ok} of {len(models)}")
+```
+
+```{python}
+#| content: valuebox
+#| title: "Series with pulse dummies"
+dict(value=sum(bool(p) for p in pulses.values()))
+```
+
+```{python}
+#| content: valuebox
+#| title: "Training sample"
+train_end = pd.Timestamp(TEST_START) - pd.DateOffset(months=1)   # last training month
+dict(value=f"'{pi.index.min():%y}–'{train_end:%y}")
+```
+
+## Row {height=340px}
+
+```{python}
+#| title: "Selected models and residual diagnostics (p-values; training sample 1985–2023)"
+models.style.hide(axis="index")
+```
+
+## Row {height=1fr}
+
+```{python}
+#| title: "Ljung-Box p-values by lag (above dashed line = passes at 5%)"
+lags = ["Ljung-Box(6)", "Ljung-Box(12)", "Ljung-Box(24)"]
+pv = pd.DataFrame({lag: [res(s, "step5_diagnostics", index_col=0).loc[lag, "p-value"] for s in SERIES] for lag in lags},
+                  index=[label for label, _ in SERIES.values()])
+fig, ax = plt.subplots(figsize=(12, 3.2))
+x = np.arange(len(pv))
+for i, (lag, color) in enumerate(zip(lags, ["#041E42", "#5B7DB1", "#B1B3B3"])):
+    ax.bar(x + (i - 1) * 0.27, pv[lag], width=0.27, color=color, label=lag.replace("Ljung-Box", "Lag "))
+ax.axhline(0.05, color="#FF8200", ls="--", lw=1.2)
+ax.set_xticks(x, pv.index)
+ax.set_ylabel("p-value")
+ax.legend(frameon=False, ncol=3, fontsize=9)
+fig.tight_layout()
+plt.show()
+```
+
+# Breaks
+
+## Row {height=105px}
+
+```{python}
+#| content: valuebox
+#| title: "COVID-19: one model rejected (LR, 5%)"
+dict(value=f"{int(n_covid_lr)} of {len(SERIES)}")
+```
+
+```{python}
+#| content: valuebox
+#| title: "Tariffs: persistence changed (5%)"
+dict(value=f"{int(n_tariff_ar)} of {len(SERIES)}")
+```
+
+```{python}
+#| content: valuebox
+#| title: "Iran: volatility changed (5%)"
+dict(value=f"{int(n_iran_vol)} of {len(SERIES)}")
+```
+
+## Row {height=340px}
+
+```{python}
+#| title: "Known-date break tests: AR(1) with HAC errors. * p < 0.05"
+breaks.style.hide(axis="index")
+```
+
+## Row {height=1fr}
+
+```{python}
+#| title: "Tariffs: AR(1) persistence before → after (filled = significant)"
+fig, ax = plt.subplots(figsize=(6.5, 3.2))
+for i, s in enumerate(SERIES):
+    t = res(s, "step6_breaks_known", index_col=0).loc["2025 tariffs"]
+    sig = t["Persistence change p"] < 0.05
+    ax.plot([t["AR(1) before"], t["AR(1) after"]], [i, i], color="#B1B3B3", lw=2)
+    ax.scatter(t["AR(1) before"], i, color="#041E42", s=40, zorder=3, label="Before" if i == 0 else None)
+    ax.scatter(t["AR(1) after"], i, s=40, zorder=3, color="#FF8200" if sig else "white",
+               edgecolor="#FF8200", label="After" if i == 0 else None)
+ax.axvline(0, color="#999", lw=0.6)
+ax.set_yticks(range(len(SERIES)), [label for label, _ in SERIES.values()])
+ax.invert_yaxis()
+ax.set_xlabel("AR(1) coefficient")
+ax.legend(frameon=False, fontsize=8, loc="lower right")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| title: "Volatility after vs. before (variance ratio; above 1 = more volatile)"
+vr = pd.DataFrame({name: [res(s, "step6_breaks_known", index_col=0).loc[name, "Variance ratio"] for s in SERIES]
+                   for name in ["COVID-19", "2026 Iran conflict"]}, index=[label for label, _ in SERIES.values()])
+fig, ax = plt.subplots(figsize=(6.5, 3.2))
+x = np.arange(len(vr))
+ax.bar(x - 0.2, vr["COVID-19"], width=0.4, color=SHOCK_COLORS["COVID-19"], label="COVID-19")
+ax.bar(x + 0.2, vr["2026 Iran conflict"], width=0.4, color=SHOCK_COLORS["2026 Iran conflict"], label="2026 Iran conflict")
+ax.axhline(1, color="#555", ls="--", lw=1)
+ax.set_xticks(x, vr.index, fontsize=8)
+ax.set_ylabel("Variance ratio")
+ax.legend(frameon=False, fontsize=8)
+fig.tight_layout()
+plt.show()
+```
+
+# Regimes
+
+## Row {height=50%}
+
+```{python}
+#| title: "CPI: Bai-Perron regimes"
+bai_perron_chart("cpi", "CPIAUCSL", legend=True)
+```
+
+```{python}
+#| title: "Core CPI: Bai-Perron regimes"
+bai_perron_chart("core_cpi", "CPILFESL")
+```
+
+```{python}
+#| title: "PCE: Bai-Perron regimes"
+bai_perron_chart("pce", "PCEPI")
+```
+
+## Row {height=50%}
+
+```{python}
+#| title: "Food at home: Bai-Perron regimes"
+bai_perron_chart("food_at_home", "CUSR0000SAF11")
+```
+
+```{python}
+#| title: "Gasoline: Bai-Perron regimes"
+bai_perron_chart("gasoline", "CUSR0000SETB01")
+```
+
+```{python}
+#| title: "Electricity: Bai-Perron regimes"
+bai_perron_chart("electricity", "CUSR0000SEHF01")
+```
+
+# Accuracy
+
+## Row {height=105px}
+
+```{python}
+#| content: valuebox
+#| title: "Beat random walk (DM, 5%)"
+dict(value=f"{n_beat_rw} of {len(fc)}")
+```
+
+```{python}
+#| content: valuebox
+#| title: "Lowest RMSE / random walk"
+dict(value=f"{best_ratio:.2f}")
+```
+
+```{python}
+#| content: valuebox
+#| title: "Hold-out months"
+dict(value=int((pi.index >= TEST_START).sum()))
+```
+
+## Row {height=340px}
+
+```{python}
+#| title: "One-step forecast accuracy, January 2024 – August 2026 (RMSE in percentage points, annualized)"
+fc.style.hide(axis="index")
+```
+
+## Row {height=1fr}
+
+```{python}
+#| title: "RMSE relative to benchmarks (below 1 = model beats the benchmark)"
+rat = pd.DataFrame({
+    "vs. random walk": [res(s, "step9_accuracy", index_col=0).loc["Selected, one-step", "RMSE / RW"] for s in SERIES],
+    "vs. historical mean": [res(s, "step9_accuracy", index_col=0).loc["Selected, one-step", "RMSE"]
+                            / res(s, "step9_accuracy", index_col=0).loc["Historical mean", "RMSE"] for s in SERIES],
+}, index=[label for label, _ in SERIES.values()])
+fig, ax = plt.subplots(figsize=(6.5, 3.2))
+x = np.arange(len(rat))
+ax.bar(x - 0.2, rat["vs. random walk"], width=0.4, color="#041E42", label="vs. random walk")
+ax.bar(x + 0.2, rat["vs. historical mean"], width=0.4, color="#B1B3B3", label="vs. historical mean")
+ax.axhline(1, color="#FF8200", ls="--", lw=1.2)
+ax.set_xticks(x, rat.index, fontsize=8)
+ax.set_ylabel("RMSE ratio")
+ax.legend(frameon=False, fontsize=8, loc="lower right")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| title: "Diebold-Mariano p-values (left of dashed line = significant at 5%)"
+dmp = pd.DataFrame({b: [res(s, "step9_diebold_mariano", index_col=0).loc[b, "p-value"] for s in SERIES]
+                    for b in ["Random walk", "Historical mean"]}, index=[label for label, _ in SERIES.values()])
+fig, ax = plt.subplots(figsize=(6.5, 3.2))
+y = np.arange(len(dmp))
+ax.scatter(dmp["Random walk"], y, color="#041E42", s=45, label="vs. random walk", zorder=3)
+ax.scatter(dmp["Historical mean"], y, color="#B1B3B3", s=45, label="vs. historical mean", zorder=3)
+ax.axvline(0.05, color="#FF8200", ls="--", lw=1.2)
+ax.set_yticks(y, dmp.index)
+ax.invert_yaxis()
+ax.set_xlim(0, 1)
+ax.set_xlabel("p-value")
+ax.legend(frameon=False, fontsize=8, loc="lower right")
+fig.tight_layout()
+plt.show()
+```
+
+# Forecasts
+
+## Row {height=50%}
+
+```{python}
+#| title: "CPI: forecasts with 95% intervals"
+Image(f"{OUT}/cpi/step8_forecasts.png")
+```
+
+```{python}
+#| title: "Core CPI: forecasts with 95% intervals"
+Image(f"{OUT}/core_cpi/step8_forecasts.png")
+```
+
+```{python}
+#| title: "PCE: forecasts with 95% intervals"
+Image(f"{OUT}/pce/step8_forecasts.png")
+```
+
+## Row {height=50%}
+
+```{python}
+#| title: "Food at home: forecasts with 95% intervals"
+Image(f"{OUT}/food_at_home/step8_forecasts.png")
+```
+
+```{python}
+#| title: "Gasoline: forecasts with 95% intervals"
+Image(f"{OUT}/gasoline/step8_forecasts.png")
+```
+
+```{python}
+#| title: "Electricity: forecasts with 95% intervals"
+Image(f"{OUT}/electricity/step8_forecasts.png")
+```
